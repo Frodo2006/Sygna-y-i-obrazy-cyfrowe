@@ -1,0 +1,194 @@
+clear; clc; close all;
+
+%% 0. ROZGRZEWKA - SZUM ŚRUTOWY I ROZKŁAD POISSONA
+k = [2, 9, 0, 1, 0, 1]; % <-- WPISZ SWÓJ 6-CYFROWY NUMER INDEKSU
+
+p1 = (1.^k .* exp(-1)) ./ factorial(k);
+p2 = exp(-k);
+
+S = sum(k);
+i = 0:(S-1);
+p3 = 1 - sum((S.^i .* exp(-S)) ./ factorial(i));
+
+L_qe = (pi/4) * S;
+j = 0:S;
+p4 = sum((L_qe.^j .* exp(-L_qe)) ./ factorial(j));
+
+fprintf('=== ROZGRZEWKA (POISSON) ===\n');
+fprintf('1. P(X = k_i | lambda = 1): '), disp(p1);
+fprintf('2. P(X = 0   | lambda = k_i): '), disp(p2);
+fprintf('3. P(X >= %d | Lambda = %d) = %.6f\n', S, S, p3);
+fprintf('4. P(X <= %d | Lambda_QE = %.4f) = %.6f\n\n', S, L_qe, p4);
+
+%% 1. WCZYTANIE OBRAZU I PRZYGOTOWANIE TŁA
+img_rgb = imread('Tekst.png');
+
+% Zamiana na odcienie szarości [0, 1] bez dodatkowych toolboxów
+if size(img_rgb, 3) == 3
+    img = double(img_rgb(:,:,1))*0.299 + double(img_rgb(:,:,2))*0.587 + double(img_rgb(:,:,3))*0.114;
+else
+    img = double(img_rgb);
+end
+img = img / 255;
+
+% Odejmujemy ciemnoszare tło -> tło = 0, litery = 1
+tlo = median(img(:));
+img = max(0, img - tlo);
+img = img / max(img(:));
+
+oryginal = {
+    'Cybernetyka!… Zda się dla ochłody'
+    'Ksantypa, która czysto dom umiata,'
+    'Na Sokratesa leje ceber wody'
+    'A potem mydli tę pochodnię świata,'
+    'Łeb inclusive z nosem, aż do brody.'
+    'Dobra Niemkini! ale nie skrzydlata'
+    'Jak Psyche — a swe dziatki pół-niemczyki'
+    'Sadząca często do cybernetyki.'
+};
+
+%% 2. ZNALEZIENIE LINII I WYCINANIE WZORCÓW LITER (POPRAWIONE)
+% Wyższy próg (0.45) ignoruje ciemne czerwone podkreślenia
+jasne_wiersze = max(img, [], 2) > 0.45;
+zmiany = diff([0; jasne_wiersze; 0]);
+y_start = find(zmiany == 1);
+y_end   = find(zmiany == -1) - 1;
+
+% Odrzucamy ewentualne 1-pikselowe śmieci (zostawiamy tylko prawdziwe linie tekstu)
+prawdziwe = (y_end - y_start) > 5;
+y_start = y_start(prawdziwe);
+y_end   = y_end(prawdziwe);
+
+y_start = y_start(1:8);
+y_end   = y_end(1:8);
+
+% Dokładniejsza szerokość znaku (uwzględnia margines ostatniej litery)
+linia1 = img(y_start(1):y_end(1), :);
+jasne_kolumny = find(max(linia1, [], 1) > 0.45);
+x_start = jasne_kolumny(1) - 1;
+x_end   = jasne_kolumny(end) + 2;
+szer_znaku = (x_end - x_start) / length(oryginal{1});
+
+wszystkie_znaki = unique(strjoin(oryginal, ''));
+wszystkie_znaki(wszystkie_znaki == ' ') = [];
+
+wzorce = cell(1, length(wszystkie_znaki));
+for i = 1:length(wszystkie_znaki)
+    znak = wszystkie_znaki(i);
+    for r = 1:8
+        c = strfind(oryginal{r}, znak);
+        if ~isempty(c)
+            c = c(1);
+            x1 = max(1, round(x_start + (c-1)*szer_znaku));
+            x2 = min(size(img,2), round(x_start + c*szer_znaku));
+            wzorce{i} = img(y_start(r):y_end(r), x1:x2);
+            break;
+        end
+    end
+end
+%% 3. PORÓWNANIE: KORELACJA WZAJEMNA vs SPLOT (NA CZYSTYM OBRAZIE)
+[tekst_kor, bledy_kor] = rozpoznaj(img, wzorce, wszystkie_znaki, oryginal, y_start, y_end, x_start, szer_znaku, 'korelacja');
+[tekst_spl, bledy_spl] = rozpoznaj(img, wzorce, wszystkie_znaki, oryginal, y_start, y_end, x_start, szer_znaku, 'splot');
+
+fprintf('=== CZYSTY OBRAZ ===\n');
+fprintf('Korelacja wzajemna -> błędy: %d\n', bledy_kor);
+fprintf('Splot (conv2)      -> błędy: %d\n', bledy_spl);
+fprintf('Przykład (1. linia): %s\n', tekst_kor{1});
+
+fid = fopen('wynik.txt', 'w', 'n', 'UTF-8');
+fprintf(fid, '%s\n', tekst_kor{:});
+fclose(fid);
+fprintf('Zapisano rozpoznany tekst do pliku wynik.txt\n\n');
+
+%% 4. TEST Z SZUMEM POISSONA (lambda = 1, 4, 16)
+lambdy = [1, 4, 16];
+figure('Name', 'Szum Poissona');
+subplot(2,2,1); imagesc(img); colormap gray; axis image off; title('Oryginał');
+
+fprintf('=== TEST SZUMU POISSONA (korelacja) ===\n');
+for k = 1:length(lambdy)
+    lam = lambdy(k);
+    
+    % Generowanie szumu Poissona (działa bez Statistics Toolbox)
+    img_szum = moj_poissrnd(img * lam) / lam;
+    
+    [~, bledy_szum] = rozpoznaj(img_szum, wzorce, wszystkie_znaki, oryginal, y_start, y_end, x_start, szer_znaku, 'korelacja');
+    fprintf('Lambda = %2d -> błędy: %d\n', lam, bledy_szum);
+    
+    subplot(2,2,k+1);
+    imagesc(img_szum); colormap gray; axis image off;
+    title(sprintf('\\lambda = %d (błędy: %d)', lam, bledy_szum));
+end
+
+%% ========================================================================
+%  FUNKCJE POMOCNICZE (CZYSTY MATLAB)
+%  ========================================================================
+function [wynik_tekst, liczba_bledow] = rozpoznaj(obraz, wzorce, znaki, oryginal, y_start, y_end, x_start, szer, metoda)
+    [H, W] = size(obraz);
+    mapa_max = -inf(H, W);
+    mapa_id  = zeros(H, W);
+
+    for i = 1:length(znaki)
+        tpl = wzorce{i};
+        
+        if strcmp(metoda, 'korelacja')
+            % Znormalizowana korelacja wzajemna za pomocą conv2:
+            % Obracamy wzorzec o 180 stopni (rot90), żeby splot stał się korelacją
+            licznik = conv2(obraz, rot90(tpl, 2), 'same');
+            energia_obr = conv2(obraz.^2, ones(size(tpl)), 'same');
+            energia_tpl = sum(tpl(:).^2);
+            odp = licznik ./ (sqrt(energia_obr * energia_tpl) + eps);
+        else
+            % Zwykły splot 2D (bez obracania wzorca)
+            odp = conv2(obraz, tpl, 'same') / (sqrt(sum(tpl(:).^2)) + eps);
+        end
+        
+        lepsze = odp > mapa_max;
+        mapa_max(lepsze) = odp(lepsze);
+        mapa_id(lepsze)  = i;
+    end
+
+    wynik_tekst = cell(8, 1);
+    liczba_bledow = 0;
+
+    for r = 1:8
+        linia_orig = oryginal{r};
+        linia_rozp = repmat(' ', 1, length(linia_orig));
+        cy = round((y_start(r) + y_end(r)) / 2);
+
+        for c = 1:length(linia_orig)
+            cx = round(x_start + (c - 0.5) * szer);
+            
+            y1 = max(1, cy-2); y2 = min(H, cy+2);
+            x1 = max(1, cx-2); x2 = min(W, cx+2);
+            okno_val = mapa_max(y1:y2, x1:x2);
+            okno_id  = mapa_id(y1:y2, x1:x2);
+            
+            [max_v, idx] = max(okno_val(:));
+            
+            prog = 0.55;
+            if strcmp(metoda, 'splot'), prog = 0.5 * max(mapa_max(:)); end
+            
+            if max_v > prog && okno_id(idx) > 0
+                linia_rozp(c) = znaki(okno_id(idx));
+            end
+        end
+        
+        wynik_tekst{r} = linia_rozp;
+        liczba_bledow = liczba_bledow + sum(linia_rozp ~= linia_orig);
+    end
+end
+
+function k = moj_poissrnd(L)
+    % Własny generator rozkładu Poissona (algorytm Knutha)
+    expL = exp(-L);
+    k = zeros(size(L));
+    p = ones(size(L));
+    active = true(size(L));
+    while any(active(:))
+        k(active) = k(active) + 1;
+        p(active) = p(active) .* rand(sum(active(:)), 1);
+        active = p > expL;
+    end
+    k = k - 1;
+end
